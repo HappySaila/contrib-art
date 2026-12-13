@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""contrib: draw pictures and words on a GitHub contribution graph.
+
+A design is a 7-row text grid in art/<name>.txt. `build` turns it into
+backdated empty commits on this repo's main branch, so each cell of the
+design lights up a day on the graph. The newest `keep_recent_weeks` weeks
+are never drawn on, so recent real activity stays readable.
+
+Every build replaces main's whole history: one run of art commits, then one
+commit (dated now) that holds the repo's files. Switching designs is just
+building another one; deleting the GitHub repo removes the art entirely.
+
+Commands
+  list                     designs, their width, and which one is live
+  text "HELLO" --name hi   write a design from text in the 5x7 font
+  preview NAME             show the graph in the terminal before building
+  build NAME [--apply] [--push] [--align left|center|right]
+  apply NAME [--push]      same as build --apply
+  fetch [--login USER]     save the real contribution calendar (needs gh)
+  data                     write site/data.js for the dashboard
+  check                    validate every design
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ART = ROOT / "art"
+SITE = ROOT / "site"
+DATA = SITE / "data"
+CFG = json.loads((ROOT / "contrib.json").read_text())
+FONT = json.loads((ROOT / "lib" / "font5x7.json").read_text())
+ROWS, COLS = 7, 53
+BRANCH = "main"
+
+
+# ---------- designs ----------
+
+def design_path(name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        sys.exit(f"Design names use lowercase letters, digits and hyphens: {name!r}")
+    return ART / f"{name}.txt"
+
+
+def parse_design(name, text):
+    meta, grid = {}, []
+    for line in text.splitlines():
+        # Comment and metadata lines start with "# " (hash, space); grid rows never do.
+        if line.startswith("# ") or line.rstrip() == "#":
+            m = re.match(r"#\s+(\w+)\s*:\s*(.*)$", line)
+            if m:
+                meta[m.group(1).lower()] = m.group(2).strip()
+            continue
+        if not line.strip():
+            continue
+        row = []
+        for ch in line.rstrip():
+            if ch in ". ":
+                row.append(0)
+            elif ch in "1234":
+                row.append(int(ch))
+            elif ch in "#X@":
+                row.append(4)
+            else:
+                sys.exit(f"{name}: unknown character {ch!r} (use . 1 2 3 4 #)")
+        grid.append(row)
+    if len(grid) > ROWS:
+        sys.exit(f"{name}: {len(grid)} rows, the graph has {ROWS}")
+    width = max((len(r) for r in grid), default=0)
+    top = (ROWS - len(grid)) // 2
+    rows = [[0] * width for _ in range(top)] + [r + [0] * (width - len(r)) for r in grid]
+    rows += [[0] * width for _ in range(ROWS - len(rows))]
+    tags = [t.strip() for t in meta.get("tags", "").split(",") if t.strip()]
+    return {"name": name, "title": meta.get("title", name), "tags": tags,
+            "note": meta.get("note", ""), "width": width, "rows": rows}
+
+
+def load_design(name):
+    path = design_path(name)
+    if not path.exists():
+        sys.exit(f"No design {path.relative_to(ROOT)}. Try: bin/contrib list")
+    return parse_design(name, path.read_text())
+
+
+def all_designs():
+    return [load_design(p.stem) for p in sorted(ART.glob("*.txt"))]
+
+
+def text_rows(text):
+    cols = []
+    for i, ch in enumerate(text.upper()):
+        g = FONT["glyphs"].get(ch)
+        if g is None:
+            sys.exit(f"The font has no {ch!r}. It has: {''.join(FONT['glyphs'])}")
+        if i:
+            cols.append("0" * ROWS)
+        for x in range(len(g[0])):
+            cols.append("".join(g[y][x] for y in range(ROWS)))
+    return ["".join("#" if c[y] == "1" else "." for c in cols) for y in range(ROWS)]
+
+
+# ---------- the graph ----------
+
+def today():
+    return dt.date.today()
+
+
+def grid_start(t):
+    try:
+        year_ago = t.replace(year=t.year - 1)
+    except ValueError:  # 29 February
+        year_ago = t.replace(year=t.year - 1, day=28)
+    return year_ago - dt.timedelta(days=(year_ago.weekday() + 1) % 7)  # back to Sunday
+
+
+def available_cols():
+    return COLS - int(CFG["keep_recent_weeks"])
+
+
+def commits_for_level(level):
+    return round(CFG["top_commits"] * CFG["level_fractions"][level])
+
+
+def place(design, align=None, t=None):
+    """Return {date: commits} for a design on the graph that ends today."""
+    t = t or today()
+    avail = available_cols()
+    w = design["width"]
+    if w > avail:
+        sys.exit(f"{design['name']} is {w} columns wide; {avail} are free "
+                 f"(the newest {CFG['keep_recent_weeks']} weeks stay real)")
+    align = align or CFG.get("align", "center")
+    offset = {"left": 0, "right": avail - w}.get(align, (avail - w) // 2)
+    start = grid_start(t)
+    cells = {}
+    for r in range(ROWS):
+        for c in range(w):
+            level = design["rows"][r][c]
+            if level:
+                day = start + dt.timedelta(days=7 * (offset + c) + r)
+                if day <= t:
+                    cells[day.isoformat()] = commits_for_level(level)
+    return cells
+
+
+# ---------- git ----------
+
+def git(*args, env=None, input=None):
+    out = subprocess.run(["git", *args], cwd=ROOT, env=env, input=input,
+                         capture_output=True, text=input is None or isinstance(input, str))
+    if out.returncode:
+        err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode()
+        sys.exit(f"git {' '.join(args)} failed:\n{err}")
+    o = out.stdout
+    return (o if isinstance(o, str) else o.decode()).strip()
+
+
+def author():
+    name = os.environ.get("CONTRIB_AUTHOR_NAME") or git("config", "user.name")
+    email = os.environ.get("CONTRIB_AUTHOR_EMAIL") or git("config", "user.email")
+    if not name or not email:
+        sys.exit("Set CONTRIB_AUTHOR_NAME and CONTRIB_AUTHOR_EMAIL (an email linked to your GitHub account)")
+    return name, email
+
+
+def career():
+    """art/career.json: one word per calendar year, e.g. where you worked."""
+    path = ART / "career.json"
+    if not path.exists():
+        sys.exit("No art/career.json")
+    return json.loads(path.read_text())
+
+
+def place_career(t=None):
+    """Return {date: commits}: each year's word centred in that year's own graph.
+
+    A year's graph starts with the week of 1 January (column 0) and ends with the
+    week of 31 December. The word is centred, but always starts at column 2 or
+    later, so it never touches the year's ragged first week.
+    """
+    t = t or today()
+    cells = {}
+    for year, spec in sorted(career().items()):
+        rows = text_rows(spec["text"])
+        w = len(rows[0])
+        jan1, dec31 = dt.date(int(year), 1, 1), dt.date(int(year), 12, 31)
+        start = jan1 - dt.timedelta(days=(jan1.weekday() + 1) % 7)  # back to Sunday
+        ncols = (dec31 - start).days // 7 + 1
+        offset = max(2, (ncols - w) // 2)
+        if offset + w > ncols - 1:
+            sys.exit(f"{year}: {spec['text']!r} is {w} columns wide; the year has {ncols}")
+        for r in range(ROWS):
+            for c in range(w):
+                if rows[r][c] == "#":
+                    day = start + dt.timedelta(days=7 * (offset + c) + r)
+                    if day > t:
+                        sys.exit(f"{year}: {spec['text']!r} reaches {day}, after today")
+                    cells[day.isoformat()] = int(spec["commits"])
+    return cells
+
+
+def build(name, apply=False, push=False, align=None):
+    if name == "career":
+        design = {"title": "Where I worked, one year at a time"}
+        cells = place_career()
+    else:
+        design = load_design(name)
+        cells = place(design, align)
+    t = today()
+    (ART / "ACTIVE").write_text(name + "\n")
+    DATA.mkdir(parents=True, exist_ok=True)
+    applied = {"design": name, "title": design["title"], "align": align or CFG.get("align", "center"),
+               "built_on": t.isoformat(), "total": sum(cells.values()),
+               "cells": [{"date": d, "commits": n} for d, n in sorted(cells.items())]}
+    (DATA / "applied.json").write_text(json.dumps(applied, indent=1) + "\n")
+
+    # Snapshot the working tree (minus ignored files) without touching the real index.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        git("read-tree", "--empty", env=env)
+        git("add", "-A", env=env)
+        tree = git("write-tree", env=env)
+
+    who, email = author()
+    # [skip ci]: the batch pushes end on art commits and should not each start the workflow.
+    msg = (CFG.get("commit_message", "contrib-art pixel") + " [skip ci]").encode()
+    stream = bytearray(b"reset refs/heads/contrib-build\n")
+    mark = 0
+    for day, n in sorted(cells.items()):
+        noon = dt.datetime.fromisoformat(day).replace(hour=12, tzinfo=dt.timezone.utc)
+        for i in range(n):
+            mark += 1
+            ts = int(noon.timestamp()) + i
+            stream += f"commit refs/heads/contrib-build\nmark :{mark}\n".encode()
+            stream += f"author {who} <{email}> {ts} +0000\ncommitter {who} <{email}> {ts} +0000\n".encode()
+            stream += f"data {len(msg)}\n".encode() + msg + b"\n"
+            if mark > 1:
+                stream += f"from :{mark - 1}\n".encode()
+            stream += b"\n"
+    parent = []
+    if mark:
+        subprocess.run(["git", "fast-import", "--quiet", "--force"], cwd=ROOT,
+                       input=bytes(stream), check=True)
+        parent = ["-p", git("rev-parse", "refs/heads/contrib-build")]
+    env = dict(os.environ, GIT_AUTHOR_NAME=who, GIT_AUTHOR_EMAIL=email,
+               GIT_COMMITTER_NAME=who, GIT_COMMITTER_EMAIL=email)
+    head = git("commit-tree", tree, *parent, "-m", f"Show design {name} ({mark} art commits)", env=env)
+    git("update-ref", "refs/heads/contrib-build", head)
+    print(f"Built {name}: {len(cells)} days, {mark} art commits, branch contrib-build")
+
+    if apply:
+        old = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{BRANCH}"],
+                             cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        if old:
+            stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+            git("update-ref", f"refs/contrib-backup/{stamp}", old)
+        git("update-ref", f"refs/heads/{BRANCH}", head)
+        if git("symbolic-ref", "-q", "--short", "HEAD") == BRANCH:
+            git("reset", "-q")  # index matches the new commit; files on disk are unchanged
+        print(f"{BRANCH} now shows {name}" + (f" (old {BRANCH} kept as refs/contrib-backup/{stamp})" if old else ""))
+    if push:
+        push_in_batches(head)
+
+
+def push_in_batches(head):
+    """Push the new history oldest first, at most PUSH_BATCH commits per push.
+
+    GitHub only counts the newest 1,000 or so commits of a single push on the
+    contribution graph; anything older in that push never shows. So the first
+    push (forced, to replace the old history) carries the oldest batch, and each
+    later push fast-forwards main by one more batch. The art commits say
+    [skip ci], so only the last push, with the files commit, runs the workflow.
+    """
+    commits = git("rev-list", "--reverse", head).split()
+    batch = int(CFG.get("push_batch", 900))
+    stops = list(range(batch - 1, len(commits) - 1, batch)) + [len(commits) - 1]
+    for n, i in enumerate(stops, 1):
+        args = ["push", "-q"] + (["--force"] if n == 1 else []) + ["origin", f"{commits[i]}:refs/heads/{BRANCH}"]
+        git(*args)
+        print(f"  pushed {i + 1}/{len(commits)} commits ({n}/{len(stops)})", flush=True)
+    print("Pushed. GitHub can take a few minutes to redraw the graph.")
+
+
+# ---------- calendar and preview ----------
+
+def fetch(login=None):
+    q = ("query($login:String!){user(login:$login){contributionsCollection{contributionCalendar{"
+         "weeks{contributionDays{date contributionCount}}}}}}") if login else \
+        "{viewer{login contributionsCollection{contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}"
+    cmd = ["gh", "api", "graphql", "-f", f"query={q}"] + (["-f", f"login={login}"] if login else [])
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode:
+        sys.exit("gh api graphql failed:\n" + out.stderr)
+    data = json.loads(out.stdout)["data"]
+    user = data["user"] if login else data["viewer"]
+    days = [{"date": d["date"], "count": d["contributionCount"]}
+            for w in user["contributionsCollection"]["contributionCalendar"]["weeks"]
+            for d in w["contributionDays"]]
+    DATA.mkdir(parents=True, exist_ok=True)
+    cal = {"login": login or user["login"], "fetched_on": today().isoformat(), "days": days}
+    (DATA / "calendar.json").write_text(json.dumps(cal) + "\n")
+    print(f"Saved {len(days)} days for {cal['login']}")
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def real_counts():
+    """Calendar counts with the currently applied art taken back out."""
+    cal = read_json(DATA / "calendar.json", {"days": []})
+    applied = read_json(DATA / "applied.json", {"cells": []})
+    art = {c["date"]: c["commits"] for c in applied.get("cells", [])}
+    return {d["date"]: max(0, d["count"] - art.get(d["date"], 0)) for d in cal["days"]}
+
+
+def level(count, top):
+    return 0 if count <= 0 else min(4, math.ceil(count / top * 4))
+
+
+def preview_career():
+    for year, spec in sorted(career().items()):
+        cells = place_career()
+        jan1 = dt.date(int(year), 1, 1)
+        start = jan1 - dt.timedelta(days=(jan1.weekday() + 1) % 7)
+        ncols = (dt.date(int(year), 12, 31) - start).days // 7 + 1
+        n = sum(1 for d in cells if d.startswith(year))
+        print(f"{year}  {spec['text']}  ({n} days x {spec['commits']} commits)")
+        for r in range(ROWS):
+            line = ""
+            for c in range(ncols):
+                day = start + dt.timedelta(days=7 * c + r)
+                line += " " if day.year != int(year) else ("#" if day.isoformat() in cells else ".")
+            print("  " + line)
+    print(f"\nTotal: {sum(place_career().values())} art commits")
+
+
+def preview(name, align=None):
+    if name == "career":
+        return preview_career()
+    design = load_design(name)
+    cells = place(design, align)
+    real = real_counts()
+    t = today()
+    start = grid_start(t)
+    counts = {}
+    for i in range(COLS * ROWS):
+        d = (start + dt.timedelta(days=i)).isoformat()
+        counts[d] = real.get(d, 0) + cells.get(d, 0)
+    top = max(counts.values()) or 1
+    shades = [236, 22, 28, 34, 46]
+    first_reserved = available_cols()
+    header = ""
+    for c in range(COLS):
+        day = start + dt.timedelta(days=7 * c)
+        header += day.strftime("%b")[0] if day.day <= 7 else " "
+    print("     " + header)
+    for r in range(ROWS):
+        line = ["Mon  " if r == 1 else "Wed  " if r == 3 else "Fri  " if r == 5 else "     "]
+        for c in range(COLS):
+            day = start + dt.timedelta(days=7 * c + r)
+            if day > t:
+                line.append(" ")
+                continue
+            lv = level(counts[day.isoformat()], top)
+            ch = "■" if c < first_reserved else "▪"
+            line.append(f"\033[38;5;{shades[lv]}m{ch}\033[0m")
+        print("".join(line))
+    total = sum(counts.values())
+    print(f"\n{design['title']}: {len(cells)} days, {sum(cells.values())} art commits."
+          f" Graph total about {total}. Small squares = newest {CFG['keep_recent_weeks']} weeks, left real.")
+    if not real:
+        print("(No real data yet: run bin/contrib fetch to see your own days under the art.)")
+
+
+# ---------- dashboard data ----------
+
+def repo_slug():
+    if os.environ.get("GITHUB_REPOSITORY"):
+        return os.environ["GITHUB_REPOSITORY"]
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ROOT,
+                         capture_output=True, text=True).stdout.strip()
+    m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url)
+    return m.group(1) if m else ""
+
+
+def write_data():
+    payload = {
+        "config": CFG, "font": FONT, "repo": repo_slug(), "today": today().isoformat(),
+        "designs": all_designs(),
+        "calendar": read_json(DATA / "calendar.json", None),
+        "applied": read_json(DATA / "applied.json", None),
+    }
+    (SITE / "data.js").write_text("window.CONTRIB = " + json.dumps(payload, ensure_ascii=False) + ";\n")
+    print(f"Wrote site/data.js ({len(payload['designs'])} designs)")
+
+
+# ---------- cli ----------
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    sub.add_parser("check")
+    sub.add_parser("data")
+    s = sub.add_parser("text"); s.add_argument("text"); s.add_argument("--name", required=True)
+    s.add_argument("--title"); s.add_argument("--tags", default="text")
+    s = sub.add_parser("preview"); s.add_argument("name"); s.add_argument("--align")
+    for cmd in ("build", "apply"):
+        s = sub.add_parser(cmd); s.add_argument("name"); s.add_argument("--align")
+        s.add_argument("--push", action="store_true")
+        if cmd == "build":
+            s.add_argument("--apply", action="store_true")
+    s = sub.add_parser("fetch"); s.add_argument("--login")
+    a = p.parse_args()
+
+    if a.cmd == "list":
+        live = (ART / "ACTIVE").read_text().strip() if (ART / "ACTIVE").exists() else ""
+        for d in all_designs():
+            mark = "  live" if d["name"] == live else ""
+            print(f"{d['name']:<20} {d['width']:>3} cols  {', '.join(d['tags']):<14} {d['title']}{mark}")
+        print(f"\n{available_cols()} columns are free for art.")
+    elif a.cmd == "check":
+        for d in all_designs():
+            place(d)
+        print("All designs fit.")
+    elif a.cmd == "text":
+        rows = text_rows(a.text)
+        path = design_path(a.name)
+        head = f"# title: {a.title or a.text}\n# tags: {a.tags}\n"
+        path.write_text(head + "\n".join(rows) + "\n")
+        place(load_design(a.name))
+        print(f"Wrote {path.relative_to(ROOT)} ({len(rows[0])} columns)")
+    elif a.cmd == "preview":
+        preview(a.name, a.align)
+    elif a.cmd in ("build", "apply"):
+        build(a.name, apply=a.cmd == "apply" or a.apply, push=a.push, align=a.align)
+    elif a.cmd == "fetch":
+        fetch(a.login)
+    elif a.cmd == "data":
+        write_data()
+
+
+if __name__ == "__main__":
+    main()

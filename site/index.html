@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contribution art</title>
+<meta name="description" content="Pick, preview, draw and switch the picture or word drawn on a GitHub contribution graph. The newest weeks stay real.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* VOICE: a calm tool, GitHub's own look, nothing extra.
+   IDEA: the contribution calendar itself is the canvas and the preview.
+   PICTURE: the 53x7 graph, large, with the art laid over your real days.
+   COLOUR and TYPE: GitHub's five greens on white or night; Inter Tight titles, Inter body.
+   LAYOUT: graph across the top; gallery left, switch panel right; stacks on a phone. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d1117);--panel:light-dark(#f6f8fa,#161b22);--ink:light-dark(#1f2328,#e6edf3);
+--soft:light-dark(#59636e,#9198a1);--rule:light-dark(#d1d9e0,#30363d);--accent:light-dark(#1a7f37,#3fb950);
+--l0:light-dark(#ebedf0,#151b23);--l1:light-dark(#9be9a8,#033a16);--l2:light-dark(#40c463,#196c2e);
+--l3:light-dark(#30a14e,#2ea043);--l4:light-dark(#216e39,#56d364);--warn:light-dark(#9a6700,#d29922)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4vw,44px)}h2{font-size:21px;margin-bottom:10px}
+.band{padding:clamp(22px,3.5vw,48px) max(4vw,16px);max-width:1240px;margin:0 auto}
+.sub{color:var(--soft);margin:6px 0 0}
+a{color:var(--accent)}
+button,input,select{font:inherit;color:inherit}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;padding:8px 12px;min-height:40px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.btn{border:1px solid var(--rule);background:var(--panel);border-radius:8px;padding:8px 14px;min-height:40px;cursor:pointer;font-weight:600}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:focus-visible,.seg button:focus-visible,.card:focus-visible,.cell:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* graph */
+.graph{border:1px solid var(--rule);border-radius:10px;padding:16px 16px 12px;margin-top:20px;overflow-x:auto}
+.gwrap{display:grid;grid-template-columns:34px minmax(560px,1fr);gap:4px 6px}
+.months,.cells{display:grid;grid-template-columns:repeat(53,minmax(0,1fr));gap:3px}
+.months span{font-size:13px;color:var(--soft);white-space:nowrap;overflow:visible}
+.cells{grid-auto-flow:column;grid-template-rows:repeat(7,auto)}
+.days{display:grid;grid-template-rows:repeat(7,1fr);gap:3px;font-size:13px;color:var(--soft)}
+.cell{aspect-ratio:1;border-radius:2px;background:var(--l0);outline:1px solid light-dark(rgba(31,35,40,.05),rgba(255,255,255,.05));outline-offset:-1px}
+.cell.l1{background:var(--l1)}.cell.l2{background:var(--l2)}.cell.l3{background:var(--l3)}.cell.l4{background:var(--l4)}
+.cell.off{visibility:hidden}
+.cell.res{box-shadow:0 0 0 1px var(--soft) inset;opacity:.95}
+.editing .cell.paint{cursor:crosshair}
+.gfoot{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;margin-top:12px;font-size:14px;color:var(--soft)}
+.legend{display:flex;gap:3px;align-items:center}.legend .cell{width:12px}
+.reslabel{font-size:13px;color:var(--soft);text-align:right;margin:0 0 4px}
+.stats{display:flex;flex-wrap:wrap;gap:8px 24px;margin:14px 0 0}
+.stats b{font-size:22px;font-family:"Inter Tight",sans-serif;display:block;color:var(--ink)}
+.stats div{font-size:14px;color:var(--soft)}
+.controls{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:14px}
+.controls label{font-size:14px;color:var(--soft);margin-right:6px}
+.warn{color:var(--warn);font-size:14px;margin:8px 0 0}
+/* lower */
+.cols{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:28px}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.filters input{flex:1 1 200px;border:1px solid var(--rule);border-radius:8px;padding:8px 12px;min-height:40px;background:var(--bg);font-size:16px}
+.chip{border:1px solid var(--rule);border-radius:999px;background:none;padding:6px 12px;min-height:36px;cursor:pointer;font-size:14px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.card{border:1px solid var(--rule);border-radius:10px;padding:12px;background:var(--bg);cursor:pointer;text-align:left}
+.card[aria-current=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.card h3{font-size:15px;margin:8px 0 2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.card p{margin:0;font-size:13px;color:var(--soft)}
+.mini{display:grid;gap:1px;grid-auto-flow:column;grid-template-rows:repeat(7,auto)}
+.mini i{aspect-ratio:1;border-radius:1px;background:var(--l0)}
+.mini i.l1{background:var(--l1)}.mini i.l2{background:var(--l2)}.mini i.l3{background:var(--l3)}.mini i.l4{background:var(--l4)}
+.badge{font-size:12px;font-weight:600;border-radius:999px;padding:1px 8px;background:var(--accent);color:#fff}
+.badge.draft{background:var(--warn)}
+.empty{color:var(--soft);padding:20px;border:1px dashed var(--rule);border-radius:10px}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:18px;align-self:start}
+.panel ol{padding-left:20px;margin:8px 0}.panel li{margin:10px 0}
+.copyrow{display:flex;gap:8px;align-items:stretch;margin-top:6px}
+.copyrow code{flex:1;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:8px;overflow-wrap:anywhere}
+.field{display:block;margin:10px 0}.field span{display:block;font-size:14px;color:var(--soft)}
+.field input{width:100%;border:1px solid var(--rule);border-radius:8px;padding:8px 12px;min-height:40px;background:var(--bg);font-size:16px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.sw{width:32px;height:32px;border-radius:6px;border:2px solid transparent;cursor:pointer}
+.sw[aria-pressed=true]{border-color:var(--ink)}
+.small{font-size:14px;color:var(--soft)}
+@media(prefers-reduced-motion:no-preference){.cell{transition:background-color .25s}}
+</style>
+</head>
+<body>
+<header class="band">
+  <h1>Contribution art</h1>
+  <p class="sub" id="live">Loading…</p>
+
+  <div class="graph" id="graph" aria-label="Preview of the contribution graph">
+    <p class="reslabel" id="reslabel"></p>
+    <div class="gwrap">
+      <span></span><div class="months" id="months"></div>
+      <div class="days"><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span></div>
+      <div class="cells" id="cells"></div>
+    </div>
+    <div class="gfoot">
+      <span id="hint">Outlined squares: your newest weeks, never drawn on.</span>
+      <span class="legend">Less <i class="cell"></i><i class="cell l1"></i><i class="cell l2"></i><i class="cell l3"></i><i class="cell l4"></i> More</span>
+    </div>
+  </div>
+
+  <div class="controls">
+    <span><label>Show</label><span class="seg" id="view"><button data-v="both" aria-pressed="true">Real + art</button><button data-v="art">Art only</button><button data-v="real">Real only</button></span></span>
+    <span><label>Place art</label><span class="seg" id="align"><button data-v="left">Left</button><button data-v="center">Centre</button><button data-v="right">Right</button></span></span>
+  </div>
+  <div class="stats" id="stats"></div>
+  <p class="warn" id="warn" hidden></p>
+</header>
+
+<main class="band cols">
+  <section aria-labelledby="g-h">
+    <h2 id="g-h">Designs</h2>
+    <div class="filters">
+      <input id="q" type="search" placeholder="Filter by name or tag" aria-label="Filter designs">
+      <div id="chips" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    </div>
+    <div class="gallery" id="gallery"></div>
+  </section>
+
+  <aside class="panel" aria-labelledby="p-h">
+    <h2 id="p-h">Selected</h2>
+    <div id="panel"></div>
+  </aside>
+</main>
+
+<script src="data.js"></script>
+<script>
+{
+const D = window.CONTRIB || {config:{keep_recent_weeks:5,align:"center",top_commits:110,level_fractions:[0,.15,.4,.65,1]},font:{glyphs:{}},designs:[],repo:"",calendar:null,applied:null};
+const C = D.config, ROWS = 7, COLS = 53, AVAIL = COLS - C.keep_recent_weeks;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d); };
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const TODAY = new Date(); TODAY.setHours(0,0,0,0);
+function gridStart(t){ let y = new Date(t.getFullYear()-1, t.getMonth(), t.getDate()); if (y.getMonth() !== t.getMonth()) y = new Date(t.getFullYear()-1, t.getMonth()+1, 0); return addDays(y, -y.getDay()); }
+const START = gridStart(TODAY);
+const commitsFor = lv => Math.round(C.top_commits * C.level_fractions[lv]);
+const nf = n => n.toLocaleString("en-GB");
+
+// Real days: the saved calendar with the applied art taken back out.
+const appliedArt = Object.fromEntries((D.applied?.cells || []).map(c => [c.date, c.commits]));
+const REAL = Object.fromEntries((D.calendar?.days || []).map(d => [d.date, Math.max(0, d.count - (appliedArt[d.date] || 0))]));
+
+let drafts = {};
+try { drafts = JSON.parse(localStorage.getItem("contrib-art-drafts") || "{}"); } catch (e) {}
+const saveDrafts = () => { try { localStorage.setItem("contrib-art-drafts", JSON.stringify(drafts)); } catch (e) {} };
+
+const state = { sel: D.applied?.design || D.designs[0]?.name || "", view: "both", align: D.applied?.align || C.align || "center", tag: "all", q: "", paint: 4, editing: false, down: false };
+
+function trim(rows){
+  let a = 0, b = rows[0].length;
+  while (a < b && rows.every(r => !r[a])) a++;
+  while (b > a && rows.every(r => !r[b-1])) b--;
+  return rows.map(r => r.slice(a, b));
+}
+function allDesigns(){
+  const repo = D.designs.map(d => ({...d, draft:false}));
+  const mine = Object.entries(drafts).map(([name, d]) => { const rows = trim(d.rows); return {name, title:d.title || name, tags:["mine"], note:"Draft in this browser", rows, width:rows[0].length, draft:true}; });
+  return [...mine, ...repo];
+}
+const current = () => allDesigns().find(d => d.name === state.sel);
+
+function offsetFor(d){
+  if (state.editing) return 0;
+  const free = AVAIL - d.width;
+  return state.align === "left" ? 0 : state.align === "right" ? free : Math.floor(free / 2);
+}
+function artCells(d){
+  const out = {}; if (!d) return out;
+  const rows = state.editing ? drafts[d.name].rows : d.rows, off = offsetFor(d);
+  rows.forEach((row, r) => row.forEach((lv, c) => { if (!lv) return; const day = addDays(START, 7 * (off + c) + r); if (day <= TODAY) out[iso(day)] = commitsFor(lv); }));
+  return out;
+}
+
+const cellsEl = $("#cells");
+function buildGrid(){
+  let m = "", cells = "";
+  for (let c = 0; c < COLS; c++) {
+    const first = addDays(START, 7 * c);
+    m += `<span>${first.getDate() <= 7 && c < COLS - 1 ? first.toLocaleString("en-GB", {month:"short"}) : ""}</span>`;
+    for (let r = 0; r < ROWS; r++) cells += `<div class="cell" data-c="${c}" data-r="${r}"></div>`;
+  }
+  $("#months").innerHTML = m; cellsEl.innerHTML = cells;
+  $("#reslabel").textContent = `Newest ${C.keep_recent_weeks} weeks stay real →`;
+}
+
+function render(){
+  const d = current(), art = artCells(d);
+  const counts = {};
+  let top = 1, artTotal = 0, realTotal = 0;
+  for (let i = 0; i < COLS * ROWS; i++) {
+    const day = iso(addDays(START, i)), real = REAL[day] || 0, a = art[day] || 0;
+    const n = state.view === "art" ? a : state.view === "real" ? real : real + a;
+    counts[day] = {n, real, a}; top = Math.max(top, n); artTotal += a; realTotal += real;
+  }
+  for (const el of cellsEl.children) {
+    const c = +el.dataset.c, r = +el.dataset.r, day = addDays(START, 7 * c + r), key = iso(day), v = counts[key];
+    const lv = v.n ? Math.min(4, Math.ceil(v.n / top * 4)) : 0;
+    el.className = "cell" + (lv ? " l" + lv : "") + (day > TODAY ? " off" : "") + (c >= AVAIL ? " res" : "") + (state.editing && c < AVAIL ? " paint" : "");
+    el.title = `${day.toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric"})}: ${v.real} real` + (v.a ? ` + ${v.a} art` : "");
+  }
+  $("#graph").classList.toggle("editing", state.editing);
+  $("#stats").innerHTML = [
+    [nf(artTotal), "art commits"],
+    [nf(realTotal + artTotal), "graph total after"],
+    [nf(realTotal), "real, as last fetched"],
+    [`${d ? d.width : 0} / ${AVAIL}`, "columns used"]].map(([b, t]) => `<div><b>${esc(b)}</b>${esc(t)}</div>`).join("");
+  const realTop = Math.max(0, ...Object.values(REAL));
+  const w = $("#warn");
+  w.hidden = !(realTop >= C.top_commits || !D.calendar);
+  w.textContent = !D.calendar ? "No real data yet: run bin/contrib fetch, then bin/contrib data." :
+    `Your busiest real day (${realTop}) is at or above top_commits (${C.top_commits}), so the art will not be the darkest green. Raise top_commits in contrib.json.`;
+  document.querySelectorAll("#view button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === state.view));
+  document.querySelectorAll("#align button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === state.align));
+  renderGallery(); renderPanel();
+}
+
+function mini(rows){
+  const w = rows[0]?.length || 1;
+  let s = "";
+  for (let c = 0; c < w; c++) for (let r = 0; r < ROWS; r++) s += `<i class="${rows[r][c] ? "l" + rows[r][c] : ""}"></i>`;
+  return `<div class="mini" style="grid-template-columns:repeat(${w},minmax(0,1fr));max-width:${Math.max(w * 7, 40)}px">${s}</div>`;
+}
+
+function renderGallery(){
+  const list = allDesigns(), tags = ["all", ...new Set(list.flatMap(d => d.tags))];
+  $("#chips").innerHTML = tags.map(t => `<button class="chip" data-t="${esc(t)}" aria-pressed="${t === state.tag}">${esc(t)}</button>`).join("");
+  const q = state.q.toLowerCase();
+  const shown = list.filter(d => (state.tag === "all" || d.tags.includes(state.tag)) && (!q || (d.name + " " + d.title + " " + d.tags.join(" ")).toLowerCase().includes(q)));
+  $("#gallery").innerHTML = shown.length ? shown.map(d => `
+    <button class="card" data-n="${esc(d.name)}" aria-current="${d.name === state.sel}">
+      ${mini(d.rows)}
+      <h3>${esc(d.title)} ${d.name === D.applied?.design ? '<span class="badge">live</span>' : ""}${d.draft ? '<span class="badge draft">draft</span>' : ""}</h3>
+      <p>${esc(d.name)} · ${d.width} cols · ${esc(d.tags.join(", "))}</p>
+    </button>`).join("") : `<p class="empty">No design matches. Clear the filter, or make one in the panel.</p>`;
+}
+
+function fileText(d){
+  const rows = trim(state.editing || d.draft ? drafts[d.name].rows : d.rows);
+  return `# title: ${d.title}\n# tags: ${(d.tags.filter(t => t !== "mine").join(", ")) || "picture"}\n` + rows.map(r => r.map(v => v === 4 ? "#" : v ? String(v) : ".").join("")).join("\n") + "\n";
+}
+const copyRow = (text, id) => `<div class="copyrow"><code id="${id}">${esc(text)}</code><button class="btn" data-copy="${id}">Copy</button></div>`;
+
+function renderPanel(){
+  const d = current(), p = $("#panel");
+  const repo = D.repo, wf = repo ? `https://github.com/${repo}/actions/workflows/art.yml` : "";
+  const newBtn = `<div class="tools"><button class="btn" id="new">New drawing</button>${d ? '<button class="btn" id="dup">Edit a copy</button>' : ""}</div>`;
+  if (!d) { p.innerHTML = `<p>Nothing selected.</p>${newBtn}`; return; }
+  const live = d.name === D.applied?.design;
+  let html = `<p><b>${esc(d.title)}</b> ${live ? '<span class="badge">live</span>' : ""}<br><span class="small">${esc(d.note || "")}</span></p>`;
+  if (state.editing) {
+    html += `<label class="field"><span>Name (lowercase, hyphens)</span><input id="dname" value="${esc(d.name)}" pattern="[a-z0-9-]+"></label>
+      <label class="field"><span>Type text to draw it in the 5×7 font</span><input id="dtext" placeholder="HELLO" maxlength="14"></label>
+      <p class="small">Or click and drag on the graph above. Pick a shade:</p>
+      <div class="tools">${[0,1,2,3,4].map(l => `<button class="sw cell ${l ? "l" + l : ""}" data-lv="${l}" aria-pressed="${l === state.paint}" aria-label="${l ? "Shade " + l : "Eraser"}"></button>`).join("")}
+      <button class="btn" id="clear">Clear</button><button class="btn primary" id="done">Done</button></div>`;
+  } else if (d.draft) {
+    const txt = fileText(d), url = repo ? `https://github.com/${repo}/new/main?filename=${encodeURIComponent("art/" + d.name + ".txt")}&value=${encodeURIComponent(txt)}` : "";
+    html += `<ol>
+      <li>Add it to the repo as <code>art/${esc(d.name)}.txt</code>:${repo ? ` <a href="${url}" target="_blank" rel="noopener">create the file on GitHub</a>, or copy it:` : ""}${copyRow(txt, "ftxt")}</li>
+      <li>Then switch to it as below, with the name <code>${esc(d.name)}</code>.</li></ol>
+      <div class="tools"><button class="btn" id="edit">Edit drawing</button><button class="btn" id="del">Delete draft</button></div>`;
+  }
+  if (!state.editing) {
+    html += `<h2 style="margin-top:16px">${live ? "Rebuild it" : "Switch to it"}</h2><ol>
+      <li>${wf ? `On GitHub: <a href="${wf}" target="_blank" rel="noopener">Actions → Draw art → Run workflow</a>, design <code>${esc(d.name)}</code>, placement <code>${esc(state.align)}</code>. Or from a terminal:` : "From a terminal:"}
+        ${copyRow(`gh workflow run art.yml${repo ? " -R " + repo : ""} -f design=${d.name} -f align=${state.align}`, "cmd1")}</li>
+      <li>Or build it on this Mac and push:${copyRow(`bin/contrib apply ${d.name} --align ${state.align} --push`, "cmd2")}</li></ol>
+      <p class="small">Each switch replaces the whole history of main, so only one design is ever on the graph. GitHub can take a few minutes to redraw it.</p>`;
+  }
+  p.innerHTML = html + (state.editing ? "" : newBtn);
+}
+
+function startDraft(base){
+  let name = base ? base.name + "-copy" : "my-drawing", i = 2;
+  while (drafts[name] || D.designs.some(d => d.name === name)) name = (base ? base.name + "-copy" : "my-drawing") + "-" + i++;
+  const rows = Array.from({length: ROWS}, () => Array(AVAIL).fill(0));
+  if (base) { const off = Math.floor((AVAIL - base.width) / 2); base.rows.forEach((r, y) => r.forEach((v, x) => { rows[y][off + x] = v; })); }
+  drafts[name] = {title: base ? base.title + " (copy)" : "My drawing", rows};
+  saveDrafts(); state.sel = name; state.editing = true; render();
+}
+function drawText(text){
+  const g = D.font.glyphs, cols = [];
+  [...text.toUpperCase()].forEach((ch, i) => { const gl = g[ch]; if (!gl) return; if (cols.length) cols.push(Array(ROWS).fill(0)); for (let x = 0; x < gl[0].length; x++) cols.push(gl.map(row => row[x] === "1" ? state.paint || 4 : 0)); });
+  const rows = Array.from({length: ROWS}, () => Array(AVAIL).fill(0)), off = Math.max(0, Math.floor((AVAIL - cols.length) / 2));
+  cols.slice(0, AVAIL).forEach((col, x) => col.forEach((v, y) => { rows[y][off + x] = v; }));
+  drafts[state.sel].rows = rows; drafts[state.sel].title = text || "My drawing"; saveDrafts(); render();
+}
+function paintAt(el){
+  if (!state.editing || !el?.dataset?.c) return;
+  const c = +el.dataset.c, r = +el.dataset.r;
+  if (c >= AVAIL) return;
+  drafts[state.sel].rows[r][c] = state.paint; render();
+}
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.copy) { const txt = document.getElementById(t.dataset.copy).textContent; navigator.clipboard.writeText(txt).then(() => { t.textContent = "Copied"; setTimeout(() => t.textContent = "Copy", 1500); }, () => { t.textContent = "Select it"; }); return; }
+  if (t.closest("#view")) { state.view = t.dataset.v; render(); return; }
+  if (t.closest("#align")) { state.align = t.dataset.v; render(); return; }
+  if (t.dataset.t) { state.tag = t.dataset.t; renderGallery(); return; }
+  if (t.dataset.n) { state.sel = t.dataset.n; state.editing = false; render(); return; }
+  if (t.dataset.lv !== undefined) { state.paint = +t.dataset.lv; renderPanel(); return; }
+  if (t.id === "new") startDraft(null);
+  if (t.id === "dup") startDraft(current());
+  if (t.id === "edit") { state.editing = true; render(); }
+  if (t.id === "done") { state.editing = false; render(); }
+  if (t.id === "clear") { drafts[state.sel].rows = Array.from({length: ROWS}, () => Array(AVAIL).fill(0)); saveDrafts(); render(); }
+  if (t.id === "del") { delete drafts[state.sel]; saveDrafts(); state.sel = D.applied?.design || D.designs[0]?.name || ""; render(); }
+});
+document.addEventListener("change", e => {
+  if (e.target.id === "dname") {
+    const v = e.target.value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (v && v !== state.sel && !drafts[v] && !D.designs.some(d => d.name === v)) { drafts[v] = drafts[state.sel]; delete drafts[state.sel]; state.sel = v; saveDrafts(); }
+    render();
+  }
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "q") { state.q = e.target.value; renderGallery(); }
+  if (e.target.id === "dtext") { const pos = e.target.value; drawText(pos); const el = $("#dtext"); el.value = pos; el.focus(); }
+});
+cellsEl.addEventListener("pointerdown", e => { if (!state.editing) return; state.down = true; paintAt(e.target); e.preventDefault(); });
+cellsEl.addEventListener("pointerover", e => { if (state.down) paintAt(e.target); });
+window.addEventListener("pointerup", () => { if (state.down) { state.down = false; saveDrafts(); } });
+
+const a = D.applied;
+$("#live").innerHTML = a
+  ? `Live now: <b>${esc(a.title)}</b>, built ${esc(a.built_on)} · ${nf(a.total)} art commits${D.repo ? ` · <a href="https://github.com/${esc(D.repo)}">${esc(D.repo)}</a>` : ""}`
+  : `Nothing drawn yet. Pick a design and switch to it.${D.repo ? ` Repo: <a href="https://github.com/${esc(D.repo)}">${esc(D.repo)}</a>` : ""}`;
+buildGrid(); render();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "keep_recent_weeks": 5,
+  "align": "left",
+  "top_commits": 250,
+  "level_fractions": [
+    0,
+    0.15,
+    0.4,
+    0.65,
+    1
+  ],
+  "commit_message": "contrib-art pixel",
+  "timezone": "Europe/Berlin",
+  "push_batch": 900
+}

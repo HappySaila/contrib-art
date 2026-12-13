@@ -1,0 +1,87 @@
+# Draw a design on the contribution graph, then deploy the dashboard to GitHub Pages.
+#
+# Needs, once:
+#   - Secret CONTRIB_PUSH_TOKEN: a fine-grained token for this repo with
+#     Contents: read and write, and Workflows: read and write. The default
+#     GITHUB_TOKEN cannot push a history that contains this workflow file.
+#   - Variables CONTRIB_AUTHOR_NAME and CONTRIB_AUTHOR_EMAIL: an email linked
+#     to your GitHub account, or the art does not count.
+#   - Settings > Pages > Source: GitHub Actions.
+name: Draw art
+
+on:
+  workflow_dispatch:
+    inputs:
+      design:
+        description: "Design name: a file in art/ without .txt. Empty redraws the live one."
+        required: false
+      align:
+        description: "Where the art sits in the free weeks"
+        type: choice
+        options: [center, left, right]
+        default: center
+  push:
+    branches: [main]
+  # Uncomment to redraw the live design every Monday, so it moves along with
+  # the graph instead of sliding off its left edge over the year.
+  # schedule:
+  #   - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: art
+  cancel-in-progress: false
+
+jobs:
+  draw:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    env:
+      TZ: Europe/Berlin
+      CONTRIB_AUTHOR_NAME: ${{ vars.CONTRIB_AUTHOR_NAME }}
+      CONTRIB_AUTHOR_EMAIL: ${{ vars.CONTRIB_AUTHOR_EMAIL }}
+      GH_TOKEN: ${{ secrets.CONTRIB_PUSH_TOKEN }}
+    steps:
+      - name: Check setup
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Add the CONTRIB_PUSH_TOKEN secret (see the top of this file)"; exit 1; }
+          [ -n "$CONTRIB_AUTHOR_EMAIL" ] || { echo "::error::Add the CONTRIB_AUTHOR_NAME and CONTRIB_AUTHOR_EMAIL variables"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.CONTRIB_PUSH_TOKEN }}
+      - name: Save the real calendar (best effort)
+        run: bin/contrib fetch --login "${{ github.repository_owner }}" || echo "Kept the saved calendar"
+      - name: Draw and push
+        run: |
+          DESIGN="${{ inputs.design }}"
+          [ -n "$DESIGN" ] || DESIGN="$(cat art/ACTIVE)"
+          git config user.name "$CONTRIB_AUTHOR_NAME"
+          git config user.email "$CONTRIB_AUTHOR_EMAIL"
+          bin/contrib apply "$DESIGN" --align "${{ inputs.align || 'center' }}" --push
+
+  pages:
+    needs: draw
+    if: ${{ !cancelled() && (needs.draw.result == 'success' || needs.draw.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Write the dashboard data
+        run: |
+          bin/contrib data
+          # A new name for data.js on every deploy, so browsers don't keep an old copy.
+          sed -i "s|src=\"data.js\"|src=\"data.js?v=${GITHUB_SHA::7}\"|" site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
